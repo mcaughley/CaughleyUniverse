@@ -6,7 +6,7 @@
 <title>Caughley Universe</title>
 <script>
 // Always the latest: ask the site which version is current (never from the phone's saved copy) and reload if this one is older.
-const BUILD = '22 Nov 11.51pm';
+const BUILD = '25 Dec 9.31am';
 function checkVersion() {
   fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(v => {
     v = v.trim();
@@ -759,6 +759,26 @@ const camRegion = new THREE.Vector3();
 const setCol = new THREE.Vector3(1, 1, 1);
 const lightCol = new THREE.Vector3(0.4, 0.8, 1.0);
 const hands = [new THREE.Vector3(0, -99, 0), new THREE.Vector3(0, -99, 0)];   // relative to your head
+// ---- Leaving VR: a small EXIT button that floats below your view. Look down, then touch it with a hand or controller
+// and hold for half a second. Holding B or Y on a controller does the same. Either takes you back to the menus.
+const exitBtn = (() => {
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 112;
+  const g = cv.getContext('2d');
+  g.strokeStyle = '#9fd8ff'; g.lineWidth = 6; g.beginPath(); g.roundRect(5, 5, 246, 102, 26); g.stroke();
+  g.fillStyle = '#cfe9ff'; g.font = '600 58px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('EXIT', 128, 60);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.0875),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, opacity: 0.4, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+  m.renderOrder = 20; m.visible = false; m.frustumCulled = false;
+  world.add(m);
+  return m;
+})();
+const exitDir = new THREE.Vector3(0, 0, -1);
+let exitHold = 0, exitDemo = false;
+function leaveVR() {
+  exitHold = 0;
+  const sess = renderer.xr.getSession();
+  if (sess) sess.end().catch(() => {});
+}
 let slot = 0;
 const wrap = v => ((v % SIZE) + SIZE) % SIZE;
 
@@ -1658,7 +1678,7 @@ $('go').addEventListener('click', async () => {
   setTimeout(() => {
     if (device === 'vr') {
       lookMsg = HEADSETS[headset].label + ': ' + lightCount.toLocaleString() + ' lights per block. ' + (vrSupported
-        ? 'Set things up here, then press Enter VR. ' + (lat ? 'In VR every light is on. ' : 'In VR the stars stay dark except for a front of light pushed ahead by your travel, further ahead the faster you go. ') + 'Right thumbstick forward to travel faster, back to stop. Reach out or pull a trigger to touch a light.' + (lat ? '' : ' The A button turns 40+40 on and off once you have accepted its warning here.')
+        ? 'Set things up here, then press Enter VR. ' + (lat ? 'In VR every light is on. ' : 'In VR the stars stay dark except for a front of light pushed ahead by your travel, further ahead the faster you go. ') + 'Right thumbstick forward to travel faster, back to stop. Reach out or pull a trigger to touch a light. To leave VR, look down and hold a hand on EXIT, or hold B or Y.' + (lat ? '' : ' The A button turns 40+40 on and off once you have accepted its warning here.')
         : 'This browser cannot start VR. Open this page in the headset\'s own browser. Until then this is a preview: drag to look.');
     } else if (device === 'phone') {
       lookMsg = 'Swipe to look around. ' + (sensorEvents > 0 && !lat ? 'To steer by moving the phone instead, choose Display, Look by, Moving phone. ' : '') + 'Tap the screen to show or hide the menus.';
@@ -1678,7 +1698,7 @@ $('enterVR').addEventListener('click', async () => {
       if (session.supportedFrameRates && Array.from(session.supportedFrameRates).includes(120)) await session.updateTargetFrameRate(120);
     } catch (err) {}
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-    session.addEventListener('end', () => { hands[0].set(0, -99, 0); hands[1].set(0, -99, 0); });
+    session.addEventListener('end', () => { hands[0].set(0, -99, 0); hands[1].set(0, -99, 0); exitHold = 0; exitBtn.visible = false; setMsg = ' You are back at the menus. Press Enter VR to go in again.'; showPanel(); });
   } catch (err) {
     setMsg = ' Could not start VR (' + ((err && err.name) || 'error') + ').';
   }
@@ -1699,7 +1719,7 @@ renderer.setAnimationLoop((ms, frame) => {
   const set = cfg.set;
 
   // where your head is and which way you face
-  let stick = 0, aNow = false;
+  let stick = 0, aNow = false, exitNow = false;
   if (inVR) {
     const ref = renderer.xr.getReferenceSpace();
     const pose = frame.getViewerPose(ref);
@@ -1725,6 +1745,7 @@ renderer.setAnimationLoop((ms, frame) => {
         pressed = !!(gpad.buttons[0] && gpad.buttons[0].pressed);
         if (src.handedness === 'right' || stick === 0) { if (gpad.axes.length >= 4 && Math.abs(gpad.axes[3]) > 0.15) stick = -gpad.axes[3]; }
         if (src.handedness === 'right' && gpad.buttons[4] && gpad.buttons[4].pressed) aNow = true;
+        if (gpad.buttons[5] && gpad.buttons[5].pressed) exitNow = true;        // B on the right controller, Y on the left
       }
       if (hp && hi < 2) {
         hands[hi].set(hp.x - head.x, hp.y - head.y, hp.z - head.z);
@@ -1740,6 +1761,22 @@ renderer.setAnimationLoop((ms, frame) => {
   }
   if (aNow && !aWas && fortyAccepted) setSet(set === 'forty' ? 'pulse' : 'forty');
   aWas = aNow;
+  // the EXIT button: it stays 45 cm below your eyes and 40 cm ahead, turning slowly with you so it is always there when you look down
+  exitBtn.visible = !!inVR || exitDemo;
+  if (exitBtn.visible) {
+    const fl = Math.hypot(fwd.x, fwd.z);
+    if (fl > 0.2) { exitDir.x += (fwd.x / fl - exitDir.x) * Math.min(1, dt * 1.5); exitDir.z += (fwd.z / fl - exitDir.z) * Math.min(1, dt * 1.5); }
+    const el = Math.hypot(exitDir.x, exitDir.z) || 1;
+    exitBtn.position.set(exitDir.x / el * 0.4, -0.45, exitDir.z / el * 0.4);
+    exitBtn.lookAt(head);
+    let near = 9;
+    for (const h of hands) near = Math.min(near, h.distanceTo(exitBtn.position));
+    if (near < 0.09 || exitNow) exitHold += dt; else exitHold = Math.max(0, exitHold - dt * 2);
+    // it brightens as a hand comes close, and fills to full while you hold
+    exitBtn.material.opacity = Math.min(1, 0.4 + 0.3 * Math.max(0, 1 - near / 0.3) + exitHold / 0.5 * 0.6);
+    exitBtn.scale.setScalar(1 + Math.min(1, exitHold / 0.5) * 0.25);
+    if (exitHold >= 0.5 && inVR) leaveVR();
+  }
 
   // In VR there are two ways to see the lattice. With Jitter at 0 every light is on and you explore the grid.
   // With any Jitter the lights are dark except for a front of light your travel pushes ahead of you.
@@ -1864,6 +1901,9 @@ window.pulseLattice = {
   near: (x, y, z) => Array.from(nearestLight(x, y, z)),
   hideLattice: v => { cloud.visible = !v; },
   vrLights: v => { forceFront = v; },
+  exitDemo: v => { exitDemo = v; },
+  exitState: () => ({ visible: exitBtn.visible, hold: exitHold, opacity: exitBtn.material.opacity, pos: exitBtn.position.toArray() }),
+  hand: (x, y, z) => { hands[0].set(x, y, z); },
   dir: () => { const v = new THREE.Vector3(); camera.getWorldDirection(v); return [v.x, v.y, v.z]; },
   goto: (x, y, z) => { cam.x = x; cam.y = y; cam.z = z; },
   look: (yawDeg, pitchDeg) => { yaw = yawDeg * Math.PI / 180; pitch = pitchDeg * Math.PI / 180; },

@@ -6,7 +6,7 @@
 <title>Caughley Universe</title>
 <script>
 // Always the latest: ask the site which version is current (never from the phone's saved copy) and reload if this one is older.
-const BUILD = '25 Dec 9.31am';
+const BUILD = '25 Dec 9.39am';
 function checkVersion() {
   fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(v => {
     v = v.trim();
@@ -47,9 +47,10 @@ canvas{display:block}
 #meter{flex:1;height:8px;border-radius:4px;background:#12202c;overflow:hidden}
 #meterFill{height:100%;width:0;background:#9fd8ff}
 .step{width:32px;height:28px;border-radius:14px;border:1px solid #35607f;background:transparent;color:#9fd8ff;font-size:16px;line-height:1;padding:0;flex:none}
-.opt,.phoneOnly{display:none}
+.opt,.phoneOnly,.vrOnly{display:none}
 body[data-realm="lattice"] .uniOnly{display:none !important}
 body[data-device="phone"] .phoneOnly{display:flex}
+body[data-device="vr"] .vrOnly{display:flex}
 body[data-active="pulse"] .opt-pulse:not(.voiceOnly):not(.simOnly),
 body[data-active="pulse"].voice .opt-pulse.voiceOnly,
 body[data-active="pulse"].sim .opt-pulse.simOnly,
@@ -127,6 +128,8 @@ select{flex:1;min-width:0;padding:8px 10px;border-radius:18px;border:1px solid #
   </div>
 
   <div class="sec" id="sec-ar">
+    <div class="row vrOnly"><span class="lab">VR starts</span><div class="modes"><button data-vrstart="ground">In your room</button><button data-vrstart="space">In space</button></div></div>
+    <div class="row vrOnly"><label for="safeR">Safe zone</label><input id="safeR" type="range" min="0.5" max="3" step="0.1" value="1"><span class="val" id="safeRV"></span></div>
     <div class="row uniOnly"><span class="lab">Lights</span><div class="modes"><button data-lights="always">Always on</button><button data-lights="sound">Sound activated</button></div></div>
     <div class="row"><span class="lab">Reach</span><div class="modes"><button data-reach="1">Standard</button><button data-reach="1.2">Far</button><button data-reach="1.4">Farthest</button></div></div>
     <div class="row"><span class="lab">Face lights</span><div class="modes"><button data-faces="on">On</button><button data-faces="off">Off</button></div></div>
@@ -171,7 +174,7 @@ const HEADSETS = {
   max:  { n: 50, slots: 40, label: 'Full' }
 };
 let headset = 'q3';
-const cfg = { bpm: 60, speed: 6.0, width: 0.3, ember: 0.9, mode: 'sim', sens: 6, drift: 1.0, pitch: 0.5,
+const cfg = { vrStart: 'ground', safeR: 1, bpm: 60, speed: 6.0, width: 0.3, ember: 0.9, mode: 'sim', sens: 6, drift: 1.0, pitch: 0.5,
               sound: false, echo: false, toneHz: 432, toneVol: 0, scape: 'off', scapeVol: 60, reach: 1,
               lights: 'always', faces: false, jitter: 100, set: 'pulse', bg: 'space', light: 'natural', deep: true, look: 'swipe', fortySharp: true, pattern: 'coh', goal: 8, beat: 6 };
 // Breathing patterns, in seconds: in, hold, out, hold
@@ -192,7 +195,7 @@ const $ = id => document.getElementById(id);
 const all = sel => Array.from(document.querySelectorAll(sel));
 
 // ---- Renderer and scene ----
-const renderer = new THREE.WebGLRenderer({ antialias: false });
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });     // alpha: so a headset can show your real room behind the picture
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;   // colours are written exactly as the shaders give them
@@ -220,7 +223,7 @@ const DITHER = `
   }
   vec4 dithered(vec3 c) {
     float on = step(0.00002, max(c.r, max(c.g, c.b)));       // nothing is added where there is no light at all
-    return vec4(max(c + dnoise() / 255.0 * on, 0.0), 1.0);
+    return vec4(max(c + dnoise() / 255.0 * on, 0.0), clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0));     // a glow hides the room behind it only as much as it is bright
   }
 `;
 const GLOW = { transparent: true, depthWrite: false, depthTest: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor };
@@ -260,13 +263,13 @@ let skyBall = null;
   const rt = new THREE.WebGLCubeRenderTarget(1024, fine ? { type: THREE.HalfFloatType } : {});
   new THREE.CubeCamera(1, 300, rt).update(renderer, skyScene);
   skyBall = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), new THREE.ShaderMaterial({
-    uniforms: { uSky: { value: rt.texture } },
+    uniforms: { uSky: { value: rt.texture }, uCover: { value: 1 } },
     vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: DITHER + `
-      uniform samplerCube uSky; varying vec3 vDir;
-      void main() { gl_FragColor = dithered(textureCube(uSky, vDir).rgb); }
+      uniform samplerCube uSky; uniform float uCover; varying vec3 vDir;
+      void main() { gl_FragColor = vec4(dithered(textureCube(uSky, vDir).rgb).rgb, uCover); }     // uCover: how much of your room the sky hides
     `,
-    side: THREE.BackSide, depthWrite: false, depthTest: false
+    side: THREE.BackSide, depthWrite: false, depthTest: false, transparent: true
   }));
   skyBall.frustumCulled = false; skyBall.renderOrder = -10;
   scene.background = new THREE.Color(0, 0, 0);
@@ -761,17 +764,42 @@ const lightCol = new THREE.Vector3(0.4, 0.8, 1.0);
 const hands = [new THREE.Vector3(0, -99, 0), new THREE.Vector3(0, -99, 0)];   // relative to your head
 // ---- Leaving VR: a small EXIT button that floats below your view. Look down, then touch it with a hand or controller
 // and hold for half a second. Holding B or Y on a controller does the same. Either takes you back to the menus.
-const exitBtn = (() => {
-  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 112;
+const UI_LAYER = 3;          // the buttons, the safe-zone ring and the veil are also on this layer, which is all you see before launch
+function makeBtn(text, wide) {
+  const cv = document.createElement('canvas'); cv.width = wide ? 384 : 256; cv.height = 112;
   const g = cv.getContext('2d');
-  g.strokeStyle = '#9fd8ff'; g.lineWidth = 6; g.beginPath(); g.roundRect(5, 5, 246, 102, 26); g.stroke();
-  g.fillStyle = '#cfe9ff'; g.font = '600 58px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('EXIT', 128, 60);
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.0875),
+  g.strokeStyle = '#9fd8ff'; g.lineWidth = 6; g.beginPath(); g.roundRect(5, 5, cv.width - 10, 102, 26); g.stroke();
+  g.fillStyle = '#cfe9ff'; g.font = '600 58px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, cv.width / 2, 60);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(wide ? 0.3 : 0.2, 0.0875),
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, opacity: 0.4, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-  m.renderOrder = 20; m.visible = false; m.frustumCulled = false;
+  m.renderOrder = 20; m.visible = false; m.frustumCulled = false; m.layers.enable(UI_LAYER);
   world.add(m);
   return m;
-})();
+}
+const exitBtn = makeBtn('EXIT', false);
+// ---- Starting in your room: on a headset that can show the real world, VR begins with your room in view and a LAUNCH
+// button in front of you. Launching fades the room out over four seconds and the universe begins.
+const launchBtn = makeBtn('LAUNCH', true);
+const veil = new THREE.Mesh(new THREE.SphereGeometry(320, 16, 8),
+  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false, depthWrite: false }));
+veil.renderOrder = -11; veil.frustumCulled = false; veil.visible = false; veil.layers.enable(UI_LAYER);
+world.add(veil);
+// ---- Safe zone: a circle on the floor around where you stood when you entered VR. Its size is set in the Array menu.
+// Step towards its edge and your real room fades back into view (on headsets that can show it); the ring also brightens.
+const zone = new THREE.Mesh(new THREE.RingGeometry(0.975, 1, 96),
+  new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthTest: false, depthWrite: false }));
+zone.rotation.x = -Math.PI / 2; zone.renderOrder = 19; zone.frustumCulled = false; zone.visible = false; zone.layers.enable(UI_LAYER);
+scene.add(zone);
+const safeC = new THREE.Vector3(), demoHead = new THREE.Vector3();
+let arSupported = false, xrAR = false, grounded = false, launchAt = -1, launchHold = 0, cover = 1, needCentre = false, msgDone = false, demoXR = false;
+camera.layers.enable(UI_LAYER);
+function beginFlight(t) {
+  // the opening plays from here: the message comes at you from the way you are facing
+  grounded = false; launchAt = -1; launchHold = 0;
+  camera.layers.set(0); camera.layers.enable(UI_LAYER);
+  startedAt = t; msgDone = false;
+  if (msgPts) msgPts.rotation.y = Math.atan2(-fwd.x, -fwd.z);
+}
 const exitDir = new THREE.Vector3(0, 0, -1);
 let exitHold = 0, exitDemo = false;
 function leaveVR() {
@@ -1501,6 +1529,9 @@ function setFaces(on) {
   if (cloud) { buildGeometry(); setMsg = ' ' + lightCount.toLocaleString() + ' lights per block.'; }
 }
 all('[data-faces]').forEach(b => b.addEventListener('click', () => setFaces(b.dataset.faces === 'on')));
+function setVRStart(v) { cfg.vrStart = v; all('[data-vrstart]').forEach(b => b.classList.toggle('on', b.dataset.vrstart === v)); }
+all('[data-vrstart]').forEach(b => b.addEventListener('click', () => { setVRStart(b.dataset.vrstart); showPanel(); }));
+setVRStart('ground');
 function setLights(v) {
   cfg.lights = v;
   all('[data-lights]').forEach(b => b.classList.toggle('on', b.dataset.lights === v));
@@ -1554,6 +1585,7 @@ function setBeat(v) {
 all('[data-beat]').forEach(b => b.addEventListener('click', () => setBeat(Number(b.dataset.beat))));
 
 function readControls() {
+  cfg.safeR = Number($('safeR').value); $('safeRV').textContent = cfg.safeR.toFixed(1) + ' m around you';
   cfg.bpm = Number($('bpm').value); cfg.speed = Number($('spd').value);
   cfg.sens = Number($('sens').value); cfg.drift = Number($('drift').value);
   cfg.toneHz = Number($('hz').value); cfg.toneVol = Number($('tvol').value);
@@ -1569,7 +1601,7 @@ function readControls() {
   $('goalV').textContent = cfg.goal + ' s';
   applyTone(); applyScapeVol();
 }
-['bpm', 'spd', 'sens', 'drift', 'hz', 'tvol', 'pitch', 'wvol', 'goal'].forEach(id => $(id).addEventListener('input', readControls));
+['bpm', 'spd', 'sens', 'drift', 'hz', 'tvol', 'pitch', 'wvol', 'goal', 'safeR'].forEach(id => $(id).addEventListener('input', readControls));
 ['hz', 'tvol', 'wvol'].forEach(id => $(id).addEventListener('input', () => setSound(true)));
 function nudgeHz(by) { setSound(true); const el = $('hz'); el.value = Math.max(40, Math.min(1000, Number(el.value) + by)); readControls(); showPanel(); }
 $('hzDn').addEventListener('click', () => nudgeHz(-1));
@@ -1629,6 +1661,7 @@ all('[data-dev]').forEach(b => b.addEventListener('click', () => setDevice(b.dat
 }
 (async () => {
   try { vrSupported = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); } catch (err) { vrSupported = false; }
+  try { arSupported = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (err) { arSupported = false; }
 })();
 readControls(); setSound(false); setEcho(false); setSharp(true); setLights('always'); setLook('swipe'); setDeep(true); setBackground('space'); setLightColour('natural'); setFaces(true); setPattern('coh'); setBeat(6);
 all('[data-set]').forEach(b => b.classList.toggle('on', b.dataset.set === 'pulse'));
@@ -1656,6 +1689,8 @@ $('go').addEventListener('click', async () => {
     bgColour.setRGB(0, 0, 0); scene.background = bgColour;
     all('.latRow').forEach(r => $('sec-ar').appendChild(r));
     openTab('ar');
+  } else if (device === 'vr') {
+    openTab('ar');          // the VR start and safe zone settings are here
   }
   buildLattice();
   setLightColour(cfg.light);
@@ -1678,7 +1713,7 @@ $('go').addEventListener('click', async () => {
   setTimeout(() => {
     if (device === 'vr') {
       lookMsg = HEADSETS[headset].label + ': ' + lightCount.toLocaleString() + ' lights per block. ' + (vrSupported
-        ? 'Set things up here, then press Enter VR. ' + (lat ? 'In VR every light is on. ' : 'In VR the stars stay dark except for a front of light pushed ahead by your travel, further ahead the faster you go. ') + 'Right thumbstick forward to travel faster, back to stop. Reach out or pull a trigger to touch a light. To leave VR, look down and hold a hand on EXIT, or hold B or Y.' + (lat ? '' : ' The A button turns 40+40 on and off once you have accepted its warning here.')
+        ? 'Set things up here, then press Enter VR. ' + (lat ? 'In VR every light is on. ' : 'In VR the stars stay dark except for a front of light pushed ahead by your travel, further ahead the faster you go. ') + '' + (arSupported ? 'VR starts in your room: hold a hand on LAUNCH, or hold a trigger, to go. ' : '') + 'The ring on the floor is your safe zone (size is in Array). Right thumbstick forward to travel faster, back to stop. Reach out or pull a trigger to touch a light. To leave VR, look down and hold a hand on EXIT, or hold B or Y.' + (lat ? '' : ' The A button turns 40+40 on and off once you have accepted its warning here.')
         : 'This browser cannot start VR. Open this page in the headset\'s own browser. Until then this is a preview: drag to look.');
     } else if (device === 'phone') {
       lookMsg = 'Swipe to look around. ' + (sensorEvents > 0 && !lat ? 'To steer by moving the phone instead, choose Display, Look by, Moving phone. ' : '') + 'Tap the screen to show or hide the menus.';
@@ -1691,14 +1726,23 @@ $('go').addEventListener('click', async () => {
 });
 $('enterVR').addEventListener('click', async () => {
   try {
-    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+    // "In your room" uses the headset's view of the real world, where it has one; otherwise VR starts in space as before
+    const room = cfg.vrStart === 'ground' && arSupported;
+    let session = null;
+    if (room) { try { session = await navigator.xr.requestSession('immersive-ar', { optionalFeatures: ['local-floor', 'hand-tracking'] }); } catch (err) { session = null; } }
+    const gotRoom = !!session;
+    if (!session) session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
     await renderer.xr.setSession(session);
+    xrAR = gotRoom; needCentre = true; launchAt = -1; launchHold = 0; exitHold = 0;
+    if (xrAR) { grounded = true; cover = 0; camera.layers.set(UI_LAYER); }
+    else { cover = 1; beginFlight(clock.getElapsedTime()); }
     // 40 Hz light needs 120 frames a second: ask for it where the headset offers it
     try {
       if (session.supportedFrameRates && Array.from(session.supportedFrameRates).includes(120)) await session.updateTargetFrameRate(120);
     } catch (err) {}
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-    session.addEventListener('end', () => { hands[0].set(0, -99, 0); hands[1].set(0, -99, 0); exitHold = 0; exitBtn.visible = false; setMsg = ' You are back at the menus. Press Enter VR to go in again.'; showPanel(); });
+    session.addEventListener('end', () => { hands[0].set(0, -99, 0); hands[1].set(0, -99, 0); exitHold = 0; exitBtn.visible = false; launchBtn.visible = false; zone.visible = false; veil.visible = false;
+      xrAR = false; grounded = false; cover = 1; camera.layers.set(0); camera.layers.enable(UI_LAYER); setMsg = ' You are back at the menus. Press Enter VR to go in again.'; showPanel(); });
   } catch (err) {
     setMsg = ' Could not start VR (' + ((err && err.name) || 'error') + ').';
   }
@@ -1715,12 +1759,13 @@ renderer.setAnimationLoop((ms, frame) => {
   if (lastFrame) { const f = 1000 / Math.max(1, ms - lastFrame); fps += (f - fps) * 0.05; }
   lastFrame = ms;
   if (!started) { renderer.render(scene, camera); return; }
-  const inVR = renderer.xr.isPresenting && frame;
+  const realXR = renderer.xr.isPresenting && frame;
+  const inVR = realXR || demoXR;
   const set = cfg.set;
 
   // where your head is and which way you face
-  let stick = 0, aNow = false, exitNow = false;
-  if (inVR) {
+  let stick = 0, aNow = false, exitNow = false, trigNow = false;
+  if (realXR) {
     const ref = renderer.xr.getReferenceSpace();
     const pose = frame.getViewerPose(ref);
     if (pose) {
@@ -1743,19 +1788,20 @@ renderer.setAnimationLoop((ms, frame) => {
       const gpad = src.gamepad;
       if (gpad) {
         pressed = !!(gpad.buttons[0] && gpad.buttons[0].pressed);
+        if (pressed) trigNow = true;
         if (src.handedness === 'right' || stick === 0) { if (gpad.axes.length >= 4 && Math.abs(gpad.axes[3]) > 0.15) stick = -gpad.axes[3]; }
         if (src.handedness === 'right' && gpad.buttons[4] && gpad.buttons[4].pressed) aNow = true;
         if (gpad.buttons[5] && gpad.buttons[5].pressed) exitNow = true;        // B on the right controller, Y on the left
       }
       if (hp && hi < 2) {
         hands[hi].set(hp.x - head.x, hp.y - head.y, hp.z - head.z);
-        if (set !== 'forty' && set !== 'breath') checkTouch(hi, hp.x, hp.y, hp.z, pressed, t);
+        if (set !== 'forty' && set !== 'breath' && !grounded) checkTouch(hi, hp.x, hp.y, hp.z, pressed, t);
         hi++;
       }
     }
     for (; hi < 2; hi++) hands[hi].set(0, -99, 0);
   } else {
-    head.set(0, 0, 0);
+    head.copy(demoXR ? demoHead : tmp.set(0, 0, 0)); camera.position.copy(head);
     if (sensor && cfg.look === 'motion') applySensor(); else camera.rotation.set(pitch, yaw, 0, 'YXZ');
     camera.getWorldDirection(fwd);
   }
@@ -1777,6 +1823,39 @@ renderer.setAnimationLoop((ms, frame) => {
     exitBtn.scale.setScalar(1 + Math.min(1, exitHold / 0.5) * 0.25);
     if (exitHold >= 0.5 && inVR) leaveVR();
   }
+  // ---- room, launch and safe zone ----
+  if (inVR) {
+    if (needCentre) { safeC.copy(head); needCentre = false; }          // the safe zone is centred where you stood when VR began
+    zone.visible = true;
+    zone.position.set(safeC.x, 0.02, safeC.z); zone.scale.setScalar(cfg.safeR);
+    const out = Math.hypot(head.x - safeC.x, head.z - safeC.z);
+    const edge = Math.max(0, Math.min(1, (out - (cfg.safeR - 0.35)) / 0.35));     // 0 well inside, 1 at the ring
+    zone.material.opacity = 0.3 + 0.7 * edge;
+    if (grounded) {
+      // LAUNCH floats in front of you at chest height
+      const el = Math.hypot(exitDir.x, exitDir.z) || 1;
+      launchBtn.visible = launchAt < 0;
+      launchBtn.position.set(exitDir.x / el * 0.5, -0.22, exitDir.z / el * 0.5);
+      launchBtn.lookAt(head);
+      if (launchAt < 0) {
+        let near = 9;
+        for (const h of hands) near = Math.min(near, h.distanceTo(launchBtn.position));
+        if (near < 0.09 || trigNow || aNow) launchHold += dt; else launchHold = Math.max(0, launchHold - dt * 2);
+        launchBtn.material.opacity = Math.min(1, 0.55 + 0.25 * Math.max(0, 1 - near / 0.3) + launchHold / 0.5 * 0.45);
+        launchBtn.scale.setScalar(1 + Math.min(1, launchHold / 0.5) * 0.25);
+        if (launchHold >= 0.5) launchAt = t;
+        cover = 0;
+      } else {
+        cover = Math.min(1, (t - launchAt) / 4);          // the room fades to black over four seconds
+        if (cover >= 1) beginFlight(t);
+      }
+    } else {
+      launchBtn.visible = false;
+      cover = xrAR ? 1 - edge : 1;                          // near the edge of the safe zone your room shows through again
+    }
+  } else { cover = 1; zone.visible = false; launchBtn.visible = false; }
+  veil.visible = xrAR; veil.material.opacity = cover;
+  skyBall.material.uniforms.uCover.value = cover;
 
   // In VR there are two ways to see the lattice. With Jitter at 0 every light is on and you explore the grid.
   // With any Jitter the lights are dark except for a front of light your travel pushes ahead of you.
@@ -1854,10 +1933,10 @@ renderer.setAnimationLoop((ms, frame) => {
   // a tighter or fuller lattice puts more lights in view, so each is drawn smaller to keep the overall brightness even
   const dens = Math.max(0.3, Math.min(1.2, cfg.pitch * 5 / Math.sqrt((cfg.faces ? 4 : 1) * SIZE / 2)));
   material.uniforms.uPx.value = 0.0263 * H * 0.5 * dens;
-  if (uni && msgPts) {
+  if (uni && msgPts && !msgDone) {
     // the message starts far enough away to fit across the view, drifts closer, then rushes through you
     const k = (t - startedAt) / MSG_T;
-    if (k > 1.12) { world.remove(msgPts); msgPts.geometry.dispose(); msgMat.dispose(); msgPts = null; }
+    if (k > 1.12) { msgPts.visible = false; msgDone = true; }
     else {
       const aspect = inVR ? 1 : camera.aspect, d0 = MSG_W / (1.2 * Math.tan(35 * Math.PI / 180) * aspect);
       msgPts.visible = true;
@@ -1902,6 +1981,9 @@ window.pulseLattice = {
   hideLattice: v => { cloud.visible = !v; },
   vrLights: v => { forceFront = v; },
   exitDemo: v => { exitDemo = v; },
+  roomDemo: v => { demoXR = v; xrAR = v; needCentre = v; launchAt = -1; launchHold = 0; if (v) { grounded = true; cover = 0; camera.layers.set(UI_LAYER); scene.background = null; renderer.setClearColor(0x000000, 0); } else { grounded = false; camera.layers.set(0); camera.layers.enable(UI_LAYER); scene.background = bgColour; } },
+  roomState: () => ({ grounded, launchAt: launchAt < 0 ? -1 : +(clock.getElapsedTime() - launchAt).toFixed(1), launchHold: +launchHold.toFixed(2), cover: +cover.toFixed(2), zoneOpacity: +zone.material.opacity.toFixed(2), zoneR: zone.scale.x, launchVisible: launchBtn.visible, msgPlaying: !!msgPts && !msgDone }),
+  walk: (x, z) => { demoHead.set(x, 1.6, z); },
   exitState: () => ({ visible: exitBtn.visible, hold: exitHold, opacity: exitBtn.material.opacity, pos: exitBtn.position.toArray() }),
   hand: (x, y, z) => { hands[0].set(x, y, z); },
   dir: () => { const v = new THREE.Vector3(); camera.getWorldDirection(v); return [v.x, v.y, v.z]; },
@@ -1910,7 +1992,7 @@ window.pulseLattice = {
   seekEnd: () => { const p = players[curPlayer].el; p.currentTime = Math.max(0, p.duration - 4.5); },
   region: (x, y, z) => { const q = densAt(cam.x + x + regOff[0], cam.y + y + regOff[1], cam.z + z + regOff[2]); return [q, q < tEmpty ? 'empty' : q > tNeb ? 'nebula' : 'stars']; },
   cuts: () => [tEmpty, tNeb],
-  msgClock: exists => exists ? !!msgPts : (started ? clock.getElapsedTime() - startedAt : -1),
+  msgClock: exists => exists ? (!!msgPts && !msgDone) : (started ? clock.getElapsedTime() - startedAt : -1),
   state: () => ({ realm, jitter: cfg.jitter, lightCount, size: SIZE, faces: cfg.faces, set: cfg.set, mode: cfg.mode, lights: cfg.lights, water: cfg.scape, loop: !!loopSrc, playing: players.map(p => [!p.el.paused, +p.el.currentTime.toFixed(1), +p.g.gain.value.toFixed(2)]), humT, mix: mixNow, rest: material ? material.uniforms.uRest.value : 0, col: colNow.slice(), fps })
 };
 </script>

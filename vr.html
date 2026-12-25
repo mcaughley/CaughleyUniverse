@@ -6,7 +6,7 @@
 <title>Caughley Universe</title>
 <script>
 // Always the latest: ask the site which version is current (never from the phone's saved copy) and reload if this one is older.
-const BUILD = '25 Dec 9.39am';
+const BUILD = '26 Dec 6.58am';
 function checkVersion() {
   fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(v => {
     v = v.trim();
@@ -129,6 +129,7 @@ select{flex:1;min-width:0;padding:8px 10px;border-radius:18px;border:1px solid #
 
   <div class="sec" id="sec-ar">
     <div class="row vrOnly"><span class="lab">VR starts</span><div class="modes"><button data-vrstart="ground">In your room</button><button data-vrstart="space">In space</button></div></div>
+    <div class="row vrOnly"><span class="lab">VR picture</span><div class="modes"><button data-vrpic="sharp">Sharp</button><button data-vrpic="smooth">Smooth</button></div></div>
     <div class="row vrOnly"><label for="safeR">Safe zone</label><input id="safeR" type="range" min="0.5" max="3" step="0.1" value="1"><span class="val" id="safeRV"></span></div>
     <div class="row uniOnly"><span class="lab">Lights</span><div class="modes"><button data-lights="always">Always on</button><button data-lights="sound">Sound activated</button></div></div>
     <div class="row"><span class="lab">Reach</span><div class="modes"><button data-reach="1">Standard</button><button data-reach="1.2">Far</button><button data-reach="1.4">Farthest</button></div></div>
@@ -174,7 +175,7 @@ const HEADSETS = {
   max:  { n: 50, slots: 40, label: 'Full' }
 };
 let headset = 'q3';
-const cfg = { vrStart: 'ground', safeR: 1, bpm: 60, speed: 6.0, width: 0.3, ember: 0.9, mode: 'sim', sens: 6, drift: 1.0, pitch: 0.5,
+const cfg = { vrStart: 'ground', vrPic: 'sharp', safeR: 1, bpm: 60, speed: 6.0, width: 0.3, ember: 0.9, mode: 'sim', sens: 6, drift: 1.0, pitch: 0.5,
               sound: false, echo: false, toneHz: 432, toneVol: 0, scape: 'off', scapeVol: 60, reach: 1,
               lights: 'always', faces: false, jitter: 100, set: 'pulse', bg: 'space', light: 'natural', deep: true, look: 'swipe', fortySharp: true, pattern: 'coh', goal: 8, beat: 6 };
 // Breathing patterns, in seconds: in, hold, out, hold
@@ -201,6 +202,9 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;   // colours are written exactly as the shaders give them
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
+// By default a headset draws the edges of the view at reduced detail, in blocks. On dark sky those blocks show as tiles,
+// so the whole view is drawn at full detail unless "Smooth" is chosen.
+renderer.xr.setFoveation(0);
 try { renderer.xr.setFoveation(1); } catch (err) {}
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -1532,6 +1536,10 @@ all('[data-faces]').forEach(b => b.addEventListener('click', () => setFaces(b.da
 function setVRStart(v) { cfg.vrStart = v; all('[data-vrstart]').forEach(b => b.classList.toggle('on', b.dataset.vrstart === v)); }
 all('[data-vrstart]').forEach(b => b.addEventListener('click', () => { setVRStart(b.dataset.vrstart); showPanel(); }));
 setVRStart('ground');
+// VR picture: Sharp draws every part of the view at full detail and 30% finer; Smooth is lighter on the headset
+function setVRPic(v) { cfg.vrPic = v; all('[data-vrpic]').forEach(b => b.classList.toggle('on', b.dataset.vrpic === v)); }
+all('[data-vrpic]').forEach(b => b.addEventListener('click', () => { setVRPic(b.dataset.vrpic); showPanel(); }));
+setVRPic('sharp');
 function setLights(v) {
   cfg.lights = v;
   all('[data-lights]').forEach(b => b.classList.toggle('on', b.dataset.lights === v));
@@ -1727,6 +1735,8 @@ $('go').addEventListener('click', async () => {
 $('enterVR').addEventListener('click', async () => {
   try {
     // "In your room" uses the headset's view of the real world, where it has one; otherwise VR starts in space as before
+    renderer.xr.setFoveation(cfg.vrPic === 'sharp' ? 0 : 1);
+    renderer.xr.setFramebufferScaleFactor(cfg.vrPic === 'sharp' ? 1.3 : 1);
     const room = cfg.vrStart === 'ground' && arSupported;
     let session = null;
     if (room) { try { session = await navigator.xr.requestSession('immersive-ar', { optionalFeatures: ['local-floor', 'hand-tracking'] }); } catch (err) { session = null; } }
